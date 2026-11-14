@@ -13,6 +13,7 @@ import {
   extractStoragePath,
   groupStorageFilesForDeletion,
   buildQuarantinePath,
+  copyFileToMemory,
   type StorageBucket,
   type StorageFileRef,
 } from './storage';
@@ -731,6 +732,20 @@ export type ValidatedUpload = {
 
 
 
+const UPLOAD_RETRY_DELAYS_MS = [1500, 4000];
+
+// O storage-js devolve falha de rede como StorageUnknownError, com a mensagem
+// crua do navegador ("Failed to fetch", "Load failed", "NetworkError...").
+const isStorageNetworkError = (error: unknown) => {
+  const { name, message } = (error || {}) as { name?: string; message?: string };
+  return name === 'StorageUnknownError' || /failed to fetch|load failed|networkerror|network request failed/i.test(message || '');
+};
+
+const isStorageDuplicateError = (error: unknown) => {
+  const { statusCode, status, message } = (error || {}) as { statusCode?: string | number; status?: number; message?: string };
+  return String(statusCode) === '409' || status === 409 || /already exists|duplicate/i.test(message || '');
+};
+
 async function uploadFileDetailed(
   bucket: string,
   userId: string,
@@ -752,11 +767,29 @@ async function uploadFileDetailed(
   onQuarantinePath?.(path);
 
   onStage?.('uploading');
-  const { error: uploadError } = await supabase.storage.from('media-quarantine').upload(path, file, {
-    contentType: file.type || 'application/octet-stream',
-    upsert: false
-  });
-  if (uploadError) throw uploadError;
+  // Envia a partir de uma cópia em memória: a referência original do Android
+  // pode ficar ilegível e derrubar o envio antes de sair do aparelho.
+  const stableFile = await copyFileToMemory(file);
+  if (signal?.aborted) throw new Error('Envio cancelado.');
+
+  for (let attempt = 0; ; attempt += 1) {
+    const { error: uploadError } = await supabase.storage.from('media-quarantine').upload(path, stableFile, {
+      contentType: file.type || 'application/octet-stream',
+      upsert: false
+    });
+    if (!uploadError) break;
+    // Uma tentativa anterior pode ter gravado o arquivo e perdido só a resposta.
+    if (attempt > 0 && isStorageDuplicateError(uploadError)) break;
+    if (signal?.aborted) throw new Error('Envio cancelado.');
+    if (!isStorageNetworkError(uploadError)) throw uploadError;
+    if (attempt >= UPLOAD_RETRY_DELAYS_MS.length) {
+      console.error('[media upload network failure]', { bucket, size: file.size, attempts: attempt + 1 });
+      captureException(uploadError, { operation: 'uploadFileDetailed', bucket, size: file.size, attempts: attempt + 1 });
+      throw new Error('A conexão falhou durante o envio do arquivo. Verifique sua internet e tente novamente.');
+    }
+    await new Promise(resolve => setTimeout(resolve, UPLOAD_RETRY_DELAYS_MS[attempt]));
+    if (signal?.aborted) throw new Error('Envio cancelado.');
+  }
 
   if (signal?.aborted) {
     await supabase.storage.from('media-quarantine').remove([path]).catch(() => undefined);

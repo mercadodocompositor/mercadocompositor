@@ -5,6 +5,7 @@ import { Song } from '../../types';
 import { uploadCurrentUserFileDetailed, uploadOriginalWithPreview, checkUserPlanCapacity, removeCurrentUserStorageFiles } from '../../lib/database';
 import { DEFAULT_SONG_COVER_URL, PREVIEW_MAX_SECONDS } from '../../config/media';
 import { createAudioPreview } from '../../lib/audioPreview';
+import { copyFileToMemory } from '../../lib/storage';
 import { getSongStatusAfterAudioReplacement } from '../../lib/songWorkflow';
 import { MUSIC_GENRES } from '../../config/musicGenres';
 import {
@@ -230,18 +231,19 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({ initialSongId, initial
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
     if (files && files.length > 0) {
-      processAudioFile(files[0]);
+      void processAudioFile(files[0]);
     }
   };
 
   const handleDrop = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      processAudioFile(e.dataTransfer.files[0]);
+      void processAudioFile(e.dataTransfer.files[0]);
     }
   };
 
-  const processAudioFile = (file: File) => {
+  const processAudioFile = async (selectedFile: File) => {
+    let file = selectedFile;
     // Mesmos formatos que o servidor aceita (validate-media-upload): FLAC era
     // aceito aqui e recusado só depois do envio.
     if (!/\.(mp3|wav|m4a|aac|ogg)$/i.test(file.name)) {
@@ -252,6 +254,15 @@ export const MusicPlayer: React.FC<MusicPlayerProps> = ({ initialSongId, initial
     const maxFileSize = 25 * 1024 * 1024;
     if (file.size > maxFileSize) {
       setFeedbackMessage({ type: 'error', text: `O arquivo tem ${(file.size / 1024 / 1024).toFixed(1)} MB. O limite é 25 MB.` });
+      return;
+    }
+
+    // Copia para a memória enquanto a referência do aparelho ainda é válida;
+    // no Android ela pode ficar ilegível até a hora do envio.
+    try {
+      file = await copyFileToMemory(selectedFile);
+    } catch (error) {
+      setFeedbackMessage({ type: 'error', text: error instanceof Error ? error.message : 'Não foi possível ler o arquivo. Selecione-o novamente.' });
       return;
     }
 

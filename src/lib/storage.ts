@@ -147,6 +147,33 @@ export const buildStoragePath = (
     : `${cleanUserId}/${fileId}.${ext}`;
 };
 
+const inMemoryFiles = new WeakSet<File>();
+
+export const FILE_UNREADABLE_MESSAGE =
+  'Não conseguimos ler este arquivo no aparelho. Salve-o na pasta Downloads (ou Arquivos) do celular e selecione-o de lá novamente.';
+
+/**
+ * Copia o arquivo escolhido para a memória do navegador.
+ *
+ * No Android, um arquivo escolhido direto do WhatsApp, Drive ou "Recentes" é
+ * só uma referência temporária: o Chrome pode perder o acesso entre a seleção
+ * e o envio, e o upload falha na hora com "Failed to fetch", sem chegar ao
+ * servidor. A cópia em memória não depende mais dessa referência.
+ */
+export async function copyFileToMemory(file: File): Promise<File> {
+  if (inMemoryFiles.has(file)) return file;
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch {
+    throw new Error(FILE_UNREADABLE_MESSAGE);
+  }
+  if (bytes.byteLength === 0 && file.size > 0) throw new Error(FILE_UNREADABLE_MESSAGE);
+  const copy = new File([bytes], file.name, { type: file.type, lastModified: file.lastModified });
+  inMemoryFiles.add(copy);
+  return copy;
+}
+
 /**
  * Constrói o caminho temporário de entrada na quarentena antes da validação.
  */

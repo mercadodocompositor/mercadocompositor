@@ -10,6 +10,7 @@ import { sanitizeSlug, USERNAME_MIN_LENGTH, USERNAME_TAKEN_MESSAGE, validateProf
 import { getSongSaveStatus, validateSongSubmission } from '../../lib/songWorkflow';
 import { getFriendlyErrorMessage } from '../../lib/apiErrors';
 import { createAudioPreview } from '../../lib/audioPreview';
+import { copyFileToMemory } from '../../lib/storage';
 import {
   Upload,
   CheckCircle2,
@@ -499,15 +500,20 @@ export const AddSongTab: React.FC = () => {
         : 'Este formato de capa não é aceito. Selecione uma imagem JPG, PNG ou WebP.');
       return;
     }
-    if (coverUrl.startsWith('blob:')) URL.revokeObjectURL(coverUrl);
-    setCoverFileName(file.name);
-    setCoverFile(file);
-    setCoverUrl(URL.createObjectURL(file));
-    setMediaError('cover');
-    setFormError(null);
+    void copyFileToMemory(file).then(stableFile => {
+      if (coverUrl.startsWith('blob:')) URL.revokeObjectURL(coverUrl);
+      setCoverFileName(stableFile.name);
+      setCoverFile(stableFile);
+      setCoverUrl(URL.createObjectURL(stableFile));
+      setMediaError('cover');
+      setFormError(null);
+    }).catch(error => {
+      setMediaError('cover', error instanceof Error ? error.message : 'Não foi possível ler a imagem. Selecione outro arquivo.');
+    });
   };
 
-  const processPreviewFile = async (file: File, requestedStart = previewStartSeconds) => {
+  const processPreviewFile = async (selectedFile: File, requestedStart = previewStartSeconds) => {
+    let file = selectedFile;
     if (submissionLockRef.current || previewProcessingLockRef.current || isSubmitting) return;
     if (!isEditing && planCapacity && !planCapacity.canAddSong) {
       setFormError(planCapacity.message || 'Limite de capacidade do plano atingido. Faça upgrade para enviar novas composições.');
@@ -523,6 +529,9 @@ export const AddSongTab: React.FC = () => {
     previewProcessingLockRef.current = true;
     setIsProcessingPreview(true);
     try {
+      // Copia para a memória enquanto a referência do aparelho ainda é válida;
+      // no Android ela pode ficar ilegível até a hora do envio.
+      file = await copyFileToMemory(selectedFile);
       const duration = await getAudioDuration(file);
       if (!Number.isFinite(duration) || duration <= 0) {
         setMediaError('preview', 'Não conseguimos identificar a duração do áudio. Verifique o arquivo e tente novamente.');
