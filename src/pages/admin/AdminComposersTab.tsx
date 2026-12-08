@@ -117,13 +117,9 @@ export const AdminComposersTab: React.FC = () => {
     () => manageableComposers.filter(composer => selectedComposerIds.includes(composer.id)),
     [manageableComposers, selectedComposerIds]
   );
-  const canActivate = (composer: AdminComposer) => Boolean(
-    composer.stripeSubscriptionId &&
-    ['active', 'trialing'].includes(composer.stripeSubscriptionStatus || '')
-  );
-  const canCancelLocally = (composer: AdminComposer) =>
-    (!composer.stripeSubscriptionId && !composer.stripeSubscriptionStatus) ||
-    ['canceled', 'incomplete_expired'].includes(composer.stripeSubscriptionStatus || '');
+  // O admin pode alterar o status manualmente; o Stripe só define o aviso exibido.
+  const hasLiveStripeBilling = (composer: AdminComposer) =>
+    ['active', 'trialing', 'past_due', 'unpaid'].includes(composer.stripeSubscriptionStatus || '');
 
 
   const handleSort = (field: SortField) => {
@@ -199,11 +195,6 @@ export const AdminComposersTab: React.FC = () => {
   const handleBulkActivate = async () => {
     if (isUpdatingStatus) return;
     const ids = selectedComposers.map(composer => composer.id);
-    if (selectedComposers.some(composer => !canActivate(composer))) {
-      toast.error('Ativação bloqueada', 'Todas as contas selecionadas precisam ter assinatura ativa ou em teste no Stripe.');
-      setBulkActionType(null);
-      return;
-    }
     setIsUpdatingStatus(true);
     const saved = await updateAdminComposerStatuses(ids, 'active');
     setIsUpdatingStatus(false);
@@ -316,14 +307,6 @@ export const AdminComposersTab: React.FC = () => {
 
   const handleStatusChange = (composer: AdminComposer, newStatus: SubscriptionStatus) => {
     if (newStatus === composer.subscriptionStatus) return;
-    if (newStatus === 'active' && !canActivate(composer)) {
-      toast.error('Ativação bloqueada', 'A assinatura precisa estar ativa ou em teste no Stripe.');
-      return;
-    }
-    if (newStatus === 'cancelled' && !canCancelLocally(composer)) {
-      toast.error('Cobrança ativa no Stripe', 'Cancele a cobrança no Stripe antes de cancelar o status local.');
-      return;
-    }
     setPendingStatusChange({ composer, status: newStatus });
   };
 
@@ -592,10 +575,10 @@ export const AdminComposersTab: React.FC = () => {
                     aria-label={`Status da assinatura de ${composer.stageName || composer.name}`}
                     className="admin-subscription-select min-h-11 min-w-0 flex-1 rounded-xl border border-slate-600 bg-slate-800 px-3 text-sm font-semibold text-white"
                   >
-                    <option value="active" disabled={!canActivate(composer) && composer.subscriptionStatus !== 'active'}>Ativo</option>
-                    <option value="pending" disabled={canActivate(composer) && composer.subscriptionStatus !== 'pending'}>Pendente</option>
+                    <option value="active">Ativo</option>
+                    <option value="pending">Pendente</option>
                     <option value="suspended">Suspenso</option>
-                    <option value="cancelled" disabled={!canCancelLocally(composer) && composer.subscriptionStatus !== 'cancelled'}>Cancelado</option>
+                    <option value="cancelled">Cancelado</option>
                   </select>
                   <button
                     type="button"
@@ -785,10 +768,10 @@ export const AdminComposersTab: React.FC = () => {
                               : 'bg-slate-800 text-slate-300 border-slate-600'
                           }`}
                         >
-                          <option value="active" disabled={!canActivate(composer) && composer.subscriptionStatus !== 'active'}>Ativo</option>
-                          <option value="pending" disabled={canActivate(composer) && composer.subscriptionStatus !== 'pending'}>Pendente</option>
+                          <option value="active">Ativo</option>
+                          <option value="pending">Pendente</option>
                           <option value="suspended">Suspenso</option>
-                          <option value="cancelled" disabled={!canCancelLocally(composer) && composer.subscriptionStatus !== 'cancelled'}>Cancelado</option>
+                          <option value="cancelled">Cancelado</option>
                         </select>
                         <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-300" />
                         </div>
@@ -1170,7 +1153,7 @@ export const AdminComposersTab: React.FC = () => {
       <AdminConfirmDialog
         isOpen={pendingStatusChange !== null}
         title={`Alterar status de ${pendingStatusChange?.composer.stageName || 'compositor'}?`}
-        description={`De ${pendingStatusChange ? STATUS_LABELS[pendingStatusChange.composer.subscriptionStatus] : ''} para ${pendingStatusChange ? STATUS_LABELS[pendingStatusChange.status] : ''}. ${pendingStatusChange?.status === 'active' ? 'A conta poderá voltar a aparecer no catálogo público.' : pendingStatusChange?.status === 'cancelled' ? 'Esta ação altera o status local. Confirme também o encerramento da cobrança no Stripe.' : pendingStatusChange?.status === 'suspended' ? 'A cobrança no Stripe continuará.' : ''}`}
+        description={`De ${pendingStatusChange ? STATUS_LABELS[pendingStatusChange.composer.subscriptionStatus] : ''} para ${pendingStatusChange ? STATUS_LABELS[pendingStatusChange.status] : ''}. ${pendingStatusChange?.status === 'active' ? 'A conta poderá voltar a aparecer no catálogo público.' : pendingStatusChange?.status === 'cancelled' ? 'Esta ação altera o status local. Confirme também o encerramento da cobrança no Stripe.' : pendingStatusChange?.status === 'suspended' ? 'A cobrança no Stripe continuará.' : ''}${pendingStatusChange?.status === 'active' && !hasLiveStripeBilling(pendingStatusChange.composer) ? ' Ativação manual: não há cobrança ativa no Stripe para esta conta.' : ''}`}
         confirmLabel="Alterar status"
         cancelLabel="Voltar"
         variant="warning"

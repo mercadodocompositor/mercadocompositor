@@ -28,52 +28,52 @@ const FAQ_ITEMS: FAQItem[] = [
     id: 'protecao-audio',
     category: 'protecao',
     question: 'Minhas músicas estão protegidas?',
-    answer: 'O Mercado do Compositor foi projetado com foco absoluto na segurança do autor. Na sua página pública, os ouvintes têm acesso apenas a prévias de áudio de no máximo 85 segundos, com trava automática no player. O arquivo de áudio original completo permanece criptografado e restrito ao seu painel administrativo.',
+    answer: 'Na página pública, os visitantes ouvem apenas uma prévia de até 85 segundos. O áudio completo fica armazenado na área privada do compositor. A prévia limita o acesso ao fonograma, mas não substitui o registro da obra nem impede, por si só, usos não autorizados.',
     highlight: true
   },
   {
-    id: 'comissao-negociacoes',
-    category: 'pagamentos',
+    id: 'previa-audio',
+    category: 'protecao',
     question: 'Como funciona a prévia protegida de 85 segundos?',
-    answer: 'Não! Cobramos zero comissão sobre suas negociações. O Mercado do Compositor opera sob o modelo de assinatura mensal fixa. Isso significa que 100% do valor acordado pela liberação ou gravação da sua música é pago diretamente pelo interessado para a sua conta (via chave PIX ou transferência bancária), sem intermediários.',
+    answer: 'Ao cadastrar uma música, você envia o áudio completo e a plataforma gera uma prévia pública de até 85 segundos. O visitante ouve esse trecho no player; o arquivo completo permanece na área privada do compositor.',
     highlight: true
   },
   {
     id: 'ecad-direitos',
     category: 'direitos',
     question: 'Como ficam meus direitos autorais e os pagamentos do ECAD?',
-    answer: 'A liberação emitida pela plataforma concede autorização para fixação e gravação fonográfica da obra. Seus direitos autorais morais e patrimoniais de execução pública continuam 100% resguardados pela Lei Federal nº 9.610/98. Sempre que a música tocar em rádios, shows, televisão ou plataformas digitais, os direitos de execução pública continuam sendo recolhidos pelo ECAD através da sua sociedade autoral (UBC, ABRAMUS, etc.).',
+    answer: 'A autorização de gravação não transfere automaticamente a autoria da composição. Os usos permitidos e as condições de pagamento dependem do termo aceito pelas partes. A arrecadação e a distribuição de direitos de execução pública seguem as regras do ECAD e da sociedade de gestão coletiva à qual você estiver filiado; mantenha seus cadastros de obra e fonograma atualizados.',
     highlight: true
   },
   {
     id: 'validacao-documento',
     category: 'direitos',
     question: 'Preciso liberar a gravação da minha música?',
-    answer: 'Quando você aceitar uma proposta, o sistema gera com 1 clique um Termo de Autorização de Gravação em PDF estruturado profissionalmente. O documento inclui os dados do autor, intérprete, obra e um Código Validador Único. Qualquer pessoa pode conferir a autenticidade do documento em nossa página pública de validação oficial.',
+    answer: 'Sim. Antes da gravação, compositor e interessado devem acertar as condições de uso da obra. Após o acordo, o compositor pode emitir um termo de liberação em PDF, com código único que pode ser consultado na página de validação da plataforma. Confira os dados e as condições do termo antes de autorizar.',
   },
   {
     id: 'cnpj-sociedade',
     category: 'plataforma',
-    question: 'Como funciona o cancelamento?',
-    answer: 'Não é obrigatório. Qualquer compositor brasileiro com CPF pode criar seu catálogo, organizar letras e disponibilizar suas prévias. Se você já for cadastrado em alguma sociedade de gestão coletiva (UBC, ABRAMUS, SOCINPRO, AMAR, etc.), poderá informar sua filiação no seu perfil para transmitir ainda mais credibilidade aos produtores.',
+    question: 'Preciso ter CNPJ ou ser filiado a uma sociedade de gestão coletiva?',
+    answer: 'Você pode criar sua conta como pessoa física, informando seu CPF. A filiação a uma sociedade de gestão coletiva não é exigida para cadastrar seu catálogo na plataforma. Se você já for filiado, pode informar essa associação no perfil.',
   },
   {
     id: 'divulgacao-whatsapp',
     category: 'plataforma',
     question: 'Como faço para divulgar minhas músicas para artistas e empresários?',
-    answer: 'Ao se cadastrar, você ganha um link profissional exclusivo (ex: mercadodocompositor.com.br/compositor/seunome) e links individuais para cada composição cadastrada. Você pode compartilhar esses links diretamente pelo WhatsApp ou Instagram de artistas, empresários e produtores, que poderão ouvir a prévia de 85s em qualquer celular sem precisar instalar nenhum aplicativo.',
+    answer: 'Com uma assinatura ativa, seu perfil e suas músicas publicadas ficam disponíveis por links que você pode compartilhar com artistas, empresários e produtores pelo WhatsApp ou pelas redes sociais. Eles podem ouvir a prévia no navegador, sem instalar um aplicativo.',
   },
   {
     id: 'cancelamento-planos',
     category: 'pagamentos',
     question: 'Posso alterar de plano ou cancelar minha assinatura quando quiser?',
-    answer: 'Sim, você tem total liberdade. Não exigimos tempo mínimo de fidelidade e não há multas de cancelamento. Você pode fazer upgrade de plano para aumentar seu limite de músicas ou cancelar a renovação a qualquer instante diretamente no seu painel de controle.',
+    answer: 'Você pode gerenciar seu plano na área de assinatura do painel. Para cancelar a renovação, abra o portal de cobrança. Não há multa de cancelamento, e o acesso permanece até o fim do período pago. As condições de troca de plano e de reembolso aparecem no checkout e nos Termos de Uso.',
   },
   {
     id: 'como-artista-grava',
     category: 'plataforma',
     question: 'Sou artista ou produtor e gostei de uma música. Como faço para gravar?',
-    answer: 'Basta acessar o perfil público do compositor, escolher a música e clicar no botão "Tenho Interesse em Gravar". Você preenche seus dados de contato e proposta. O compositor recebe uma notificação instantânea e entra em contato direto com você para acertar os detalhes e gerar a liberação oficial.',
+    answer: 'Acesse o perfil público do compositor, escolha a música e envie uma proposta pelo botão de interesse. O compositor poderá analisar a solicitação e negociar as condições com você. A gravação deve ocorrer após o acordo e a autorização correspondente.',
   }
 ];
 
@@ -149,7 +149,7 @@ export const FAQSection: React.FC = () => {
 
         {/* Lista Accordion */}
         <div className="space-y-0 self-start border-y border-slate-600/80">
-          {filteredItems.slice(0, 5).map(item => {
+          {filteredItems.map(item => {
             const isOpen = openId === item.id;
             return (
               <div

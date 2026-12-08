@@ -91,6 +91,8 @@ import {
   CheckCheck
 } from 'lucide-react';
 
+const NO_PLAN_NOTICE_KEY = 'composer-no-plan-notice-dismissed';
+
 export const DashboardLayout: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
@@ -136,6 +138,32 @@ export const DashboardLayout: React.FC = () => {
   const publicProfilePath = `/compositor/${profile.username}`;
   const subscriptionMeta = SUBSCRIPTION_STATUS_META[subscription.status];
   const isOverviewRoute = location.pathname === '/dashboard' || location.pathname === '/dashboard/';
+
+  // Aviso de "sem assinatura": aparece ao entrar no painel enquanto o compositor
+  // não contratou plano. Fechado, só volta na próxima sessão (o logout limpa o sessionStorage).
+  const [noPlanNoticeDismissed, setNoPlanNoticeDismissed] = React.useState(() => {
+    try { return window.sessionStorage.getItem(NO_PLAN_NOTICE_KEY) === '1'; } catch { return false; }
+  });
+  const showNoPlanNotice = subscription.status === 'pending'
+    && Boolean(profile.username)
+    && !noPlanNoticeDismissed
+    && !location.pathname.startsWith('/dashboard/assinatura');
+  const noPlanNoticeCloseRef = React.useRef<HTMLButtonElement>(null);
+
+  const dismissNoPlanNotice = React.useCallback(() => {
+    setNoPlanNoticeDismissed(true);
+    try { window.sessionStorage.setItem(NO_PLAN_NOTICE_KEY, '1'); } catch { /* storage indisponível */ }
+  }, []);
+
+  React.useEffect(() => {
+    if (!showNoPlanNotice) return;
+    noPlanNoticeCloseRef.current?.focus();
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') dismissNoPlanNotice();
+    };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [showNoPlanNotice, dismissNoPlanNotice]);
 
   const menuItems = [
     { path: '/dashboard', label: 'Visão Geral', icon: LayoutDashboard },
@@ -583,6 +611,40 @@ export const DashboardLayout: React.FC = () => {
           );
         })}
       </nav>
+
+      {showNoPlanNotice && (
+        <div
+          className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-sm animate-fadeIn"
+          onMouseDown={event => { if (event.target === event.currentTarget) dismissNoPlanNotice(); }}
+        >
+          <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-labelledby="no-plan-notice-message"
+            className="relative w-full max-w-md rounded-3xl border border-red-400/40 bg-red-700 px-6 pb-6 pt-12 text-center text-white shadow-2xl shadow-red-950/40 animate-scaleUp sm:px-10 sm:pb-8"
+          >
+            <button
+              ref={noPlanNoticeCloseRef}
+              type="button"
+              onClick={dismissNoPlanNotice}
+              aria-label="Fechar aviso"
+              className="absolute right-3 top-3 flex h-11 w-11 items-center justify-center rounded-full text-white/90 hover:bg-white/15 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+            >
+              <X className="h-7 w-7" strokeWidth={2.5} />
+            </button>
+            <p id="no-plan-notice-message" className="text-lg font-semibold leading-snug sm:text-2xl">
+              Lembramos que você ainda não é um assinante do Mercado do Compositor, seu perfil está oculto. Assine um dos planos e ative seu perfil.
+            </p>
+            <Link
+              to="/dashboard/assinatura"
+              onClick={dismissNoPlanNotice}
+              className="mt-6 inline-flex min-h-11 w-full items-center justify-center rounded-xl bg-white px-5 py-3 text-sm font-bold text-red-700 shadow-lg hover:bg-red-50 sm:w-auto"
+            >
+              Ver planos
+            </Link>
+          </div>
+        </div>
+      )}
 
     </div>
   );
