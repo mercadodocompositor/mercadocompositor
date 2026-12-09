@@ -7,7 +7,7 @@ import { formatMoneyBR, listOfferedPlans, parseMoneyBR, resolvePlan, type Resolv
 import { formatBrazilianDate } from '../../lib/dateUtils';
 import { DashboardCard, DashboardSectionHeader } from '../../components/dashboard/DashboardUI';
 import { downloadInvoiceReceipt } from '../../lib/invoiceReceipt';
-import { changeStripePlan, createStripeCheckout, createStripePortal } from '../../lib/stripe';
+import { changeStripePlan, createStripeCheckout, createStripePortal, type StripePaymentMethod } from '../../lib/stripe';
 import { AdminConfirmDialog } from '../../components/admin/AdminConfirmDialog';
 import type { Invoice } from '../../types';
 import {
@@ -21,6 +21,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  Barcode,
   Info,
   Loader2,
   Lock,
@@ -81,6 +82,11 @@ export const SubscriptionTab: React.FC = () => {
   const hasBillingPortal = !!subscription.stripeCustomerId && !!subscription.stripeSubscriptionId;
   const isTrialing = subscription.stripeSubscriptionStatus === 'trialing';
   const isPastDue = subscription.stripeSubscriptionStatus === 'past_due';
+  const isBoleto = subscription.paymentMethod === 'Boleto bancário';
+  // Boleto mais recente ainda não pago, com o link da página de pagamento do Stripe.
+  const openBoleto = isBoleto ? [...subscription.invoices].reverse().find(invoice => invoice.status === 'pendente' && invoice.hostedUrl) : undefined;
+  // Assinou por boleto e a primeira mensalidade ainda não compensou.
+  const awaitingFirstBoleto = isPending && isBoleto && !!subscription.stripeSubscriptionId;
   const scheduledEnd = subscription.status === 'active' ? subscription.cancelAt : undefined;
   // Valor que o Stripe cobra deste assinante; o catálogo pode ter sido reajustado depois.
   const contractedPrice = parseMoneyBR(subscription.monthlyPrice) ?? plan.monthlyPrice;
@@ -92,6 +98,8 @@ export const SubscriptionTab: React.FC = () => {
   const [receiptLoadingId, setReceiptLoadingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [paymentLoading, setPaymentLoading] = useState<string | null>(null);
+  const [payWith, setPayWith] = useState<StripePaymentMethod>('card');
+  const [boletoToReplace, setBoletoToReplace] = useState<string | null>(null);
   const invoicesNewestFirst = subscription.invoices.map((invoice, index) => ({ invoice, number: invoice.number || String(index + 1).padStart(3, '0') })).reverse();
   const visibleInvoices = showAllInvoices ? invoicesNewestFirst : invoicesNewestFirst.slice(0, INVOICES_PREVIEW);
 
@@ -141,11 +149,20 @@ export const SubscriptionTab: React.FC = () => {
     } finally { setReceiptLoadingId(null); }
   };
 
-  const openStripe = async (planName?: string) => {
+  const openStripe = async (planName?: string, replacePendingBoleto = false) => {
     setError(null); setNotice(null); setCheckoutReturn(null); setPaymentLoading(planName || 'portal');
-    const result = planName ? await createStripeCheckout(planName) : await createStripePortal();
-    if (result.success && result.url) window.location.href = result.url;
-    else { setError(result.error || 'Não foi possível abrir o Stripe.'); setPaymentLoading(null); }
+    const result = planName ? await createStripeCheckout(planName, payWith, replacePendingBoleto) : await createStripePortal();
+    if (result.success && result.url) { window.location.href = result.url; return; }
+    setPaymentLoading(null);
+    // Já existe um boleto em aberto: pede confirmação antes de cancelá-lo.
+    if (planName && result.code === 'pending_boleto') { setBoletoToReplace(planName); return; }
+    setError(result.error || 'Não foi possível abrir o Stripe.');
+  };
+
+  const confirmReplaceBoleto = () => {
+    const target = boletoToReplace;
+    setBoletoToReplace(null);
+    if (target) void openStripe(target, true);
   };
 
   const loadLatest = async () => (await refreshSubscription())?.planName;
@@ -237,12 +254,24 @@ export const SubscriptionTab: React.FC = () => {
       {checkoutReturn === 'cancelled' && <Banner tone="info" icon={<Info className="w-5 h-5" />} title="Pagamento não concluído">Você saiu do checkout antes de finalizar. Nenhuma cobrança foi feita.</Banner>}
       {error && <Banner tone="danger" icon={<AlertCircle className="w-5 h-5" />} title={error} />}
       {notice && <Banner tone="success" icon={<CheckCircle2 className="w-5 h-5" />} title={notice} />}
-      {isPastDue && <Banner tone="warning" icon={<AlertCircle className="w-5 h-5" />} title="Pagamento em atraso" action={hasBillingPortal && portalButton('Atualizar cartão', true)}>
-        A última cobrança não foi aprovada e o Stripe vai tentar de novo. Seu catálogo continua visível por enquanto; atualize o cartão para evitar a suspensão.
+      {awaitingFirstBoleto && <Banner tone="info" icon={<Barcode className="w-5 h-5" />} title="Boleto aguardando pagamento" action={openBoleto?.hostedUrl && <a href={openBoleto.hostedUrl} target="_blank" rel="noopener noreferrer" className="shrink-0 inline-flex items-center gap-1 px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs">Pagar boleto<ExternalLink className="w-3.5 h-3.5" /></a>}>
+        Sua assinatura do {subscription.planName} foi criada. O boleto também foi enviado para o seu e-mail. Depois do pagamento, a compensação leva até 3 dias úteis e seu perfil é ativado automaticamente.
       </Banner>}
+      {!awaitingFirstBoleto && isBoleto && openBoleto && !isPastDue && subscription.status === 'active' && <Banner tone="info" icon={<Barcode className="w-5 h-5" />} title="Boleto da mensalidade disponível" action={<a href={openBoleto.hostedUrl} target="_blank" rel="noopener noreferrer" className="shrink-0 inline-flex items-center gap-1 px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs">Pagar boleto<ExternalLink className="w-3.5 h-3.5" /></a>}>
+        O boleto de R$ {formatMoneyBR(openBoleto.value)} vence 3 dias após a emissão. Ele também foi enviado para o seu e-mail.
+      </Banner>}
+      {isPastDue && (isBoleto
+        ? <Banner tone="warning" icon={<AlertCircle className="w-5 h-5" />} title="Boleto vencido" action={openBoleto?.hostedUrl && <a href={openBoleto.hostedUrl} target="_blank" rel="noopener noreferrer" className="shrink-0 inline-flex items-center gap-1 px-4 py-2.5 rounded-xl bg-amber-400 text-slate-950 font-bold text-xs">Pagar agora<ExternalLink className="w-3.5 h-3.5" /></a>}>
+            A mensalidade ainda não foi paga. Seu catálogo continua visível por enquanto; pague a fatura em aberto para evitar a suspensão.
+          </Banner>
+        : <Banner tone="warning" icon={<AlertCircle className="w-5 h-5" />} title="Pagamento em atraso" action={hasBillingPortal && portalButton('Atualizar cartão', true)}>
+            A última cobrança não foi aprovada e o Stripe vai tentar de novo. Seu catálogo continua visível por enquanto; atualize o cartão para evitar a suspensão.
+          </Banner>)}
       {subscription.status === 'suspended' && <Banner tone="danger" icon={<AlertCircle className="w-5 h-5" />} title="Assinatura suspensa" action={hasBillingPortal ? portalButton('Regularizar pagamento', true) : undefined}>
         {hasBillingPortal
-          ? 'As cobranças não foram aprovadas e seu catálogo está oculto. Atualize o cartão e pague a fatura em aberto para restaurar a visibilidade.'
+          ? (isBoleto
+            ? 'A mensalidade não foi paga e seu catálogo está oculto. Pague a fatura em aberto no histórico abaixo ou em “Gerenciar cobrança” para restaurar a visibilidade.'
+            : 'As cobranças não foram aprovadas e seu catálogo está oculto. Atualize o cartão e pague a fatura em aberto para restaurar a visibilidade.')
           : <>Seu catálogo está oculto. Fale com o suporte em <a className="underline" href={`mailto:${APP_CONFIG.company.supportEmail}?subject=Assinatura suspensa`}>{APP_CONFIG.company.supportEmail}</a>.</>}
       </Banner>}
       {scheduledEnd && <Banner tone="warning" icon={<CalendarClock className="w-5 h-5" />} title={`Sua assinatura termina em ${formatBrazilianDate(scheduledEnd) || scheduledEnd}`} action={hasBillingPortal && portalButton('Manter assinatura')}>
@@ -268,6 +297,23 @@ export const SubscriptionTab: React.FC = () => {
           <h2 className="text-xl font-black tracking-tight text-slate-950 dark:text-white">{plansTitle}</h2>
           {!isPending && <p className="mt-1 flex items-center gap-1.5 text-xs text-slate-500"><Lock className="h-3.5 w-3.5" />A troca é processada com segurança pelo Stripe.</p>}
         </div>
+        {!canChangePlan && <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+          <span id="pay-with-label" className="text-xs font-bold text-slate-700 dark:text-slate-200">Forma de pagamento:</span>
+          <div role="radiogroup" aria-labelledby="pay-with-label" className="inline-flex rounded-xl border border-slate-300 bg-white p-1 dark:border-slate-700 dark:bg-slate-900">
+            {([['card', 'Cartão de crédito', CreditCard], ['boleto', 'Boleto bancário', Barcode]] as const).map(([value, label, Icon]) => (
+              <button key={value} type="button" role="radio" aria-checked={payWith === value} onClick={() => setPayWith(value)} disabled={paymentLoading !== null}
+                className={`inline-flex min-h-10 items-center gap-2 rounded-lg px-4 text-xs font-bold transition ${payWith === value ? 'bg-slate-900 text-white dark:bg-white dark:text-slate-900' : 'text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800'}`}>
+                <Icon className="h-4 w-4" aria-hidden="true" />{label}
+              </button>
+            ))}
+          </div>
+        </div>}
+        {!canChangePlan && payWith === 'boleto' && <p className="text-xs text-slate-600 dark:text-slate-300">
+          {trialAvailable
+            ? 'Sem cartão: no fim do teste grátis você recebe o boleto por e-mail, e depois um novo boleto a cada mês. '
+            : 'Você será levado à página do boleto. Todo mês um novo boleto chega por e-mail. '}
+          Cada boleto vence em 3 dias e a compensação leva até 3 dias úteis; seu perfil é ativado depois do pagamento.
+        </p>}
         <div className="grid grid-cols-1 gap-5 pt-3 md:grid-cols-3">{offeredPlans.map((item, index) => {
           const isCurrent = !isPending && subscription.planName === item.name;
           const isFeatured = /prata/i.test(item.name) || (offeredPlans.length === 3 && index === 1);
@@ -287,7 +333,7 @@ export const SubscriptionTab: React.FC = () => {
             <div className="mt-5">
               {canChangePlan
                 ? <button type="button" onClick={() => setPlanToChange(item)} disabled={paymentLoading !== null || isCurrent} className="min-h-11 w-full rounded-xl bg-amber-400 px-4 text-sm font-black text-slate-950 transition hover:bg-amber-300 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-500 dark:disabled:bg-slate-800">{paymentLoading === item.name ? 'Trocando plano...' : isCurrent ? 'Plano atual' : item.monthlyPrice > contractedPrice ? 'Fazer upgrade' : 'Mudar para este plano'}</button>
-                : <button type="button" onClick={() => void openStripe(item.name)} disabled={paymentLoading !== null} className={`min-h-11 w-full rounded-xl px-4 text-sm font-black transition disabled:opacity-50 ${isFeatured ? 'bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/20 hover:bg-amber-300' : 'border-2 border-amber-400 text-slate-950 hover:bg-amber-50 dark:text-white dark:hover:bg-amber-500/10'}`}>{paymentLoading === item.name ? 'Abrindo Stripe...' : trialAvailable ? 'Começar 7 dias grátis' : 'Assinar com Stripe'}</button>}
+                : <button type="button" onClick={() => void openStripe(item.name)} disabled={paymentLoading !== null} className={`min-h-11 w-full rounded-xl px-4 text-sm font-black transition disabled:opacity-50 ${isFeatured ? 'bg-amber-400 text-slate-950 shadow-lg shadow-amber-500/20 hover:bg-amber-300' : 'border-2 border-amber-400 text-slate-950 hover:bg-amber-50 dark:text-white dark:hover:bg-amber-500/10'}`}>{paymentLoading === item.name ? (payWith === 'boleto' ? 'Gerando boleto...' : 'Abrindo Stripe...') : trialAvailable ? 'Começar 7 dias grátis' : payWith === 'boleto' ? 'Assinar com boleto' : 'Assinar com cartão'}</button>}
               {!canChangePlan && trialAvailable && <p className="mt-2 text-center text-[11px] font-medium text-slate-600 dark:text-slate-300">Grátis por 7 dias, depois R$ {formatMoneyBR(item.monthlyPrice)}/mês</p>}
             </div>
             <div className="mt-5 flex-1 border-t border-slate-200 pt-5 dark:border-slate-800">
@@ -347,7 +393,7 @@ export const SubscriptionTab: React.FC = () => {
             <div className="flex items-center gap-3">
               <span className="font-mono font-semibold">R$ {formatMoneyBR(invoice.value)}</span>
               <span className={`px-2 py-0.5 rounded-full font-semibold ${status.className}`}>{status.label}</span>
-              {invoice.status === 'falhou' && invoice.hostedUrl && <a href={invoice.hostedUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-400 text-slate-950 font-bold">Pagar agora<ExternalLink className="w-3.5 h-3.5" /></a>}
+              {(invoice.status === 'falhou' || invoice.status === 'pendente') && invoice.hostedUrl && <a href={invoice.hostedUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-400 text-slate-950 font-bold">{invoice.status === 'pendente' ? 'Pagar boleto' : 'Pagar agora'}<ExternalLink className="w-3.5 h-3.5" /></a>}
               {/* O recibo oficial do Stripe tem prioridade; o PDF próprio cobre faturas antigas sem link. */}
               {hasReceipt && (invoice.pdfUrl
                 ? <a href={invoice.pdfUrl} target="_blank" rel="noopener noreferrer" className="flex items-center gap-1 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700"><Download className="w-3.5 h-3.5" />Recibo</a>
@@ -365,12 +411,26 @@ export const SubscriptionTab: React.FC = () => {
         description={!planToChange ? '' : isTrialing
           ? `Você está no teste grátis. O novo valor de R$ ${formatMoneyBR(planToChange.monthlyPrice)}/mês vale a partir da primeira cobrança.`
           : planToChange.monthlyPrice > contractedPrice
-            ? `A mensalidade passa para R$ ${formatMoneyBR(planToChange.monthlyPrice)}. A diferença proporcional até o fim do período atual é cobrada agora no cartão cadastrado.`
+            ? isBoleto
+              ? `A mensalidade passa para R$ ${formatMoneyBR(planToChange.monthlyPrice)}. A diferença proporcional até o fim do período atual entra no próximo boleto.`
+              : `A mensalidade passa para R$ ${formatMoneyBR(planToChange.monthlyPrice)}. A diferença proporcional até o fim do período atual é cobrada agora no cartão cadastrado.`
             : `A mensalidade passa para R$ ${formatMoneyBR(planToChange.monthlyPrice)}. O valor não usado do plano atual vira crédito na próxima fatura.`}
         confirmLabel="Trocar de plano"
         isLoading={paymentLoading !== null}
         onConfirm={() => void confirmPlanChange()}
         onCancel={() => setPlanToChange(null)}
+      />
+
+      <AdminConfirmDialog
+        isOpen={boletoToReplace !== null}
+        variant="warning"
+        title="Você tem um boleto aguardando pagamento"
+        description={`Se você já pagou, aguarde a compensação (até 3 dias úteis) em vez de continuar. Continuar cancela o boleto em aberto e inicia a assinatura do ${boletoToReplace || ''} ${payWith === 'boleto' ? 'com um novo boleto' : 'no cartão'}.`}
+        confirmLabel="Cancelar boleto e continuar"
+        cancelLabel="Voltar"
+        isLoading={paymentLoading !== null}
+        onConfirm={confirmReplaceBoleto}
+        onCancel={() => setBoletoToReplace(null)}
       />
 
       <footer className="text-center text-xs text-slate-500 space-y-2">

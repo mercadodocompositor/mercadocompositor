@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { ensurePlanPrice, LIVE_STATUSES, notFoundAsNull, PLAN_COLUMNS, stripeClient } from '../_shared/stripe.ts'
+import { BOLETO_DAYS_UNTIL_DUE, ensurePlanPrice, isAwaitingFirstBoleto, LIVE_STATUSES, notFoundAsNull, PLAN_COLUMNS, stripeClient } from '../_shared/stripe.ts'
 
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'authorization, x-client-info, apikey, content-type','access-control-allow-methods':'POST, OPTIONS'}})
 
@@ -20,7 +20,8 @@ Deno.serve(async req=>{
   const stripe=stripeClient(stripeKey)
 
   try{
-    const {planName}=await req.json().catch(()=>({}))
+    const {planName,paymentMethod,replacePendingBoleto}=await req.json().catch(()=>({}))
+    const useBoleto=paymentMethod==='boleto'
     const {data:plan}=await admin.from('subscription_plans').select(PLAN_COLUMNS).eq('name',planName).maybeSingle()
     if(!plan?.is_active) return json({message:'Plano indisponível.'},400)
     const {data:sub,error:subError}=await admin.from('subscriptions').select('stripe_customer_id,stripe_subscription_id,trial_started_at').eq('user_id',user.id).maybeSingle()
@@ -67,22 +68,57 @@ Deno.serve(async req=>{
     }
 
     const customer=encodeURIComponent(customerId!)
-    const {data:subscriptions}=await stripe(`subscriptions?customer=${customer}&status=all&limit=100`) as {data:{id:string,status:string}[]}
-    if(subscriptions.some(item=>LIVE_STATUSES.includes(item.status))) return json({message:'Você já possui uma assinatura. Use “Gerenciar cobrança” na aba Assinatura.'},409)
+    const {data:subscriptions}=await stripe(`subscriptions?customer=${customer}&status=all&limit=100&expand[]=data.latest_invoice`) as {data:any[]}
+    // Boleto da primeira mensalidade ainda não pago: a assinatura já existe no
+    // Stripe, mas só é substituída se o usuário confirmar. Ele pode ter pago e
+    // o banco ainda não ter compensado; cancelar nesse caso exigiria estorno manual.
+    const pendingBoletos=subscriptions.filter(isAwaitingFirstBoleto)
+    if(pendingBoletos.length>0&&!replacePendingBoleto) return json({message:'Você tem um boleto aguardando pagamento. Pague o boleto pelo histórico da aba Assinatura ou confirme a troca da forma de pagamento.',code:'pending_boleto'},409)
+    for(const item of pendingBoletos){
+      await stripe(`invoices/${encodeURIComponent(item.latest_invoice.id)}/void`,'POST').catch((error:Error)=>console.warn('[stripe-checkout] fatura do boleto não anulada',item.latest_invoice.id,error.message))
+      await stripe(`subscriptions/${encodeURIComponent(item.id)}`,'DELETE')
+    }
+    const others=subscriptions.filter(item=>!isAwaitingFirstBoleto(item))
+    if(others.some(item=>LIVE_STATUSES.includes(item.status))) return json({message:'Você já possui uma assinatura. Use “Gerenciar cobrança” na aba Assinatura.'},409)
     // Tentativas abandonadas (ex.: 3DS não concluído) ainda poderiam ser pagas depois e virar uma segunda assinatura.
-    for(const item of subscriptions.filter(item=>item.status==='incomplete')) await stripe(`subscriptions/${item.id}`,'DELETE')
+    for(const item of others.filter(item=>item.status==='incomplete')) await stripe(`subscriptions/${item.id}`,'DELETE')
     // Um checkout aberto em outra aba geraria uma segunda assinatura paga; só o mais recente pode ser concluído.
     const {data:openSessions}=await stripe(`checkout/sessions?customer=${customer}&status=open&limit=100`) as {data:{id:string}[]}
     for(const session of openSessions) await stripe(`checkout/sessions/${session.id}/expire`,'POST')
 
     const priceId=await ensurePlanPrice(admin,stripe,plan)
+    const trialEligible=subscriptions.length===0&&!sub.trial_started_at
+
+    if(useBoleto){
+      // Boleto recorrente: assinatura com fatura enviada por e-mail. Todo mês o
+      // Stripe gera a fatura e o cliente paga o boleto na página da fatura,
+      // onde informa CPF/CNPJ. A chave de idempotência evita duas assinaturas
+      // num clique duplo; a contagem muda depois de uma substituição.
+      const params:Record<string,string>={
+        customer:customerId!,'items[0][price]':priceId,'items[0][quantity]':'1',
+        collection_method:'send_invoice',days_until_due:String(BOLETO_DAYS_UNTIL_DUE),
+        'payment_settings[payment_method_types][0]':'boleto',
+        'metadata[user_id]':user.id,'metadata[plan_name]':plan.name,'metadata[payment_method]':'boleto',
+        'expand[0]':'latest_invoice',
+      }
+      if(trialEligible) params.trial_period_days=String(TRIAL_DAYS)
+      const created=await stripe('subscriptions','POST',params,`boleto-subscription:${user.id}:${priceId}:${subscriptions.length}`)
+      // No teste grátis não há boleto agora: o primeiro chega por e-mail no fim do teste.
+      if(created.status==='trialing') return json({url:`${appUrl}/dashboard/assinatura?stripe=success`})
+      let invoice=created.latest_invoice
+      if(invoice?.status==='draft') invoice=await stripe(`invoices/${encodeURIComponent(invoice.id)}/finalize`,'POST')
+      if(!invoice?.hosted_invoice_url) throw new Error('boleto_invoice_without_url')
+      return json({url:invoice.hosted_invoice_url})
+    }
+
     const params:Record<string,string>={
       mode:'subscription','line_items[0][quantity]':'1','line_items[0][price]':priceId,
       customer:customerId!,client_reference_id:user.id,'metadata[user_id]':user.id,'metadata[plan_name]':plan.name,
       'subscription_data[metadata][user_id]':user.id,'subscription_data[metadata][plan_name]':plan.name,
+      'payment_method_types[0]':'card',
       success_url:`${appUrl}/dashboard/assinatura?stripe=success`,cancel_url:`${appUrl}/dashboard/assinatura?stripe=cancelled`,locale:'pt-BR'
     }
-    if(subscriptions.length===0&&!sub.trial_started_at) params['subscription_data[trial_period_days]']=String(TRIAL_DAYS)
+    if(trialEligible) params['subscription_data[trial_period_days]']=String(TRIAL_DAYS)
     const session=await stripe('checkout/sessions','POST',params)
     return json({url:session.url})
   }catch(error){

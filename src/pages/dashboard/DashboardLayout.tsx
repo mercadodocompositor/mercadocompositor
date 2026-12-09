@@ -144,7 +144,10 @@ export const DashboardLayout: React.FC = () => {
   const [noPlanNoticeDismissed, setNoPlanNoticeDismissed] = React.useState(() => {
     try { return window.sessionStorage.getItem(NO_PLAN_NOTICE_KEY) === '1'; } catch { return false; }
   });
+  // Quem já assinou por boleto e aguarda a compensação não recebe o aviso.
+  const awaitingBoleto = subscription.paymentMethod === 'Boleto bancário' && Boolean(subscription.stripeSubscriptionId);
   const showNoPlanNotice = subscription.status === 'pending'
+    && !awaitingBoleto
     && Boolean(profile.username)
     && !noPlanNoticeDismissed
     && !location.pathname.startsWith('/dashboard/assinatura');

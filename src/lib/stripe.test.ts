@@ -41,4 +41,17 @@ describe('integração Stripe', () => {
     expect(changePlan).toContain("from('songs')");
     expect(changePlan).toContain("payment_behavior='pending_if_incomplete'");
   });
+  it('boleto recorrente usa fatura por e-mail e só publica o perfil após o primeiro pagamento', () => {
+    const shared = readFileSync('supabase/functions/_shared/stripe.ts', 'utf8');
+    const changePlan = readFileSync('supabase/functions/stripe-change-plan/index.ts', 'utf8');
+    expect(checkout).toContain("collection_method:'send_invoice'");
+    expect(checkout).toContain("'payment_settings[payment_method_types][0]':'boleto'");
+    // O Checkout de cartão não pode oferecer boleto: lá a primeira cobrança expiraria em 23 h.
+    expect(checkout).toContain("'payment_method_types[0]':'card'");
+    expect(checkout).toContain("code:'pending_boleto'");
+    expect(shared).toContain('export const isAwaitingFirstBoleto');
+    expect(webhook).toContain("status:isAwaitingFirstBoleto(sub)?'pending':localStatus(sub.status)");
+    expect(webhook).toContain("'invoice.finalized','invoice.voided'");
+    expect(changePlan).toContain('isAwaitingFirstBoleto(sub)');
+  });
 });

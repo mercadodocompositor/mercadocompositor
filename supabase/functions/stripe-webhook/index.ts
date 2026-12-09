@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { LIVE_STATUSES, stripeClient } from '../_shared/stripe.ts'
+import { BOLETO_LABEL, CARD_LABEL, isAwaitingFirstBoleto, isBoletoSubscription, LIVE_STATUSES, stripeClient } from '../_shared/stripe.ts'
 
 const enc=new TextEncoder()
 const hex=(bytes:ArrayBuffer)=>Array.from(new Uint8Array(bytes)).map(b=>b.toString(16).padStart(2,'0')).join('')
@@ -83,7 +83,7 @@ Deno.serve(async req=>{
 
     /** Sincroniza a assinatura com o Stripe. Devolve o user_id, ou null quando o evento não se aplica à assinatura vigente. */
     const applySubscription=async(subscriptionId:string):Promise<string|null>=>{
-      const sub=await stripe(`subscriptions/${encodeURIComponent(subscriptionId)}`)
+      const sub=await stripe(`subscriptions/${encodeURIComponent(subscriptionId)}?expand[]=latest_invoice`)
       const userId=await findUserId(sub.metadata?.user_id,idOf(sub.customer))
       if(!userId)throw new Error('subscription_without_user')
       const {data:row,error:rowError}=await admin.from('subscriptions').select('stripe_subscription_id').eq('user_id',userId).maybeSingle()
@@ -110,9 +110,10 @@ Deno.serve(async req=>{
       const periodEnd=sub.current_period_end||item?.current_period_end
       const unitAmount=item?.price?.unit_amount
       const {data:updated,error:updateError}=await admin.from('subscriptions').update({
-        status:localStatus(sub.status),plan_name:planName,
+        // Boleto da primeira mensalidade em aberto: o perfil só vai ao ar depois da compensação.
+        status:isAwaitingFirstBoleto(sub)?'pending':localStatus(sub.status),plan_name:planName,
         monthly_price:unitAmount?(unitAmount/100).toFixed(2).replace('.',','):undefined,
-        next_billing_date:periodEnd?toBrazilDate(periodEnd):null,payment_method:'Cartão de Crédito',
+        next_billing_date:periodEnd?toBrazilDate(periodEnd):null,payment_method:isBoletoSubscription(sub)?BOLETO_LABEL:CARD_LABEL,
         trial_started_at:toIso(sub.trial_start),trial_ends_at:toIso(sub.trial_end),
         // Cancelamento agendado pelo portal: a assinatura segue ativa até essa data.
         stripe_cancel_at:toIso(sub.cancel_at)??(sub.cancel_at_period_end&&periodEnd?toIso(periodEnd):undefined)??null,
@@ -125,13 +126,24 @@ Deno.serve(async req=>{
 
     if(event.type==='checkout.session.completed'&&object.subscription)await applySubscription(idOf(object.subscription)!)
     else if(['customer.subscription.created','customer.subscription.updated','customer.subscription.deleted'].includes(event.type))await applySubscription(object.id)
-    else if(['invoice.paid','invoice.payment_failed'].includes(event.type)){
+    // Faturas de boleto (send_invoice) entram no histórico já ao serem emitidas,
+    // com o link para pagar; as de cartão só quando pagas ou recusadas.
+    else if(['invoice.paid','invoice.payment_failed'].includes(event.type)
+      ||(['invoice.finalized','invoice.voided'].includes(event.type)&&object.collection_method==='send_invoice')){
       const subscriptionId=invoiceSubscriptionId(object)
-      const userId=subscriptionId?await applySubscription(subscriptionId):null
+      // Boleto anulado de uma assinatura substituída: a assinatura não é mais a
+      // vigente, mas a fatura precisa sair de "pendente" no histórico.
+      const userId=(subscriptionId?await applySubscription(subscriptionId):null)
+        ??(event.type==='invoice.voided'?await findUserId(undefined,idOf(object.customer))??null:null)
       // Fatura de R$ 0,00 do início do período de teste não entra no histórico.
       if(userId&&Number(object.amount_due||0)>0){
-        const invoice={id:object.id,date:new Date((object.status_transitions?.paid_at||object.created)*1000).toISOString(),value:Number(object.amount_paid||object.amount_due||0)/100,status:event.type==='invoice.paid'?'pago':'falhou',
-          number:object.number||undefined,hostedUrl:object.hosted_invoice_url||undefined,pdfUrl:object.invoice_pdf||undefined}
+        // Eventos podem chegar fora de ordem: o status vem da fatura atual, para
+        // um "finalized" atrasado não voltar uma fatura paga para pendente.
+        const live=await stripe(`invoices/${encodeURIComponent(object.id)}`)
+        const status=live.status==='paid'?'pago':live.status==='void'?'cancelado'
+          :event.type==='invoice.payment_failed'?'falhou':'pendente'
+        const invoice={id:object.id,date:new Date((live.status_transitions?.paid_at||object.created)*1000).toISOString(),value:Number(live.amount_paid||live.amount_due||0)/100,status,
+          number:live.number||undefined,hostedUrl:live.hosted_invoice_url||undefined,pdfUrl:live.invoice_pdf||undefined}
         // Um único UPDATE no banco: eventos simultâneos não sobrescrevem as faturas um do outro.
         const {data:saved,error:invoiceError}=await admin.rpc('upsert_subscription_invoice',{p_user_id:userId,p_invoice:invoice})
         if(invoiceError)throw invoiceError

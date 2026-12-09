@@ -1,5 +1,5 @@
 import { createClient } from 'npm:@supabase/supabase-js@2'
-import { ensurePlanPrice, notFoundAsNull, PLAN_COLUMNS, stripeClient } from '../_shared/stripe.ts'
+import { ensurePlanPrice, isAwaitingFirstBoleto, isBoletoSubscription, notFoundAsNull, PLAN_COLUMNS, stripeClient } from '../_shared/stripe.ts'
 
 const json=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{'content-type':'application/json','access-control-allow-origin':'*','access-control-allow-headers':'authorization, x-client-info, apikey, content-type','access-control-allow-methods':'POST, OPTIONS'}})
 
@@ -23,11 +23,12 @@ Deno.serve(async req=>{
     if(rowError) throw rowError
     if(!row?.stripe_subscription_id) return json({message:'Você ainda não tem uma assinatura para trocar de plano.'},409)
 
-    const sub=await stripe(`subscriptions/${encodeURIComponent(row.stripe_subscription_id)}`).catch(notFoundAsNull)
+    const sub=await stripe(`subscriptions/${encodeURIComponent(row.stripe_subscription_id)}?expand[]=latest_invoice`).catch(notFoundAsNull)
     if(!sub) return json({message:'Não encontramos sua assinatura no Stripe. Assine um plano novamente na aba Assinatura.'},409)
     if(!['active','trialing'].includes(sub.status)) return json({message:sub.status==='past_due'||sub.status==='unpaid'
       ?'Regularize o pagamento em “Gerenciar cobrança” na aba Assinatura antes de trocar de plano.'
       :'Sua assinatura não está ativa. Assine um plano novamente.'},409)
+    if(isAwaitingFirstBoleto(sub)) return json({message:'Pague o boleto da primeira mensalidade antes de trocar de plano.'},409)
     const item=sub.items?.data?.[0]
     if(!item) throw new Error('subscription_without_items')
 
@@ -41,13 +42,15 @@ Deno.serve(async req=>{
     const priceId=await ensurePlanPrice(admin,stripe,plan)
     if(item.price?.id===priceId) return json({message:'Este já é o seu plano atual.'},409)
     const isUpgrade=Math.round(Number(plan.monthly_price)*100)>(item.price?.unit_amount||0)
-    // Upgrade cobra a diferença proporcional na hora e só vale se o pagamento passar;
+    // Cartão: upgrade cobra a diferença proporcional na hora e só vale se o pagamento passar;
     // downgrade vira crédito na próxima fatura. No teste grátis não há o que ratear.
+    // Boleto: não há cobrança imediata possível; a diferença (ou o crédito) entra no próximo boleto.
+    const boleto=isBoletoSubscription(sub)
     const params:Record<string,string>={
       'items[0][id]':item.id,'items[0][price]':priceId,
-      proration_behavior:sub.status==='trialing'?'none':isUpgrade?'always_invoice':'create_prorations',
+      proration_behavior:sub.status==='trialing'?'none':isUpgrade&&!boleto?'always_invoice':'create_prorations',
     }
-    if(isUpgrade&&sub.status!=='trialing') params.payment_behavior='pending_if_incomplete'
+    if(isUpgrade&&!boleto&&sub.status!=='trialing') params.payment_behavior='pending_if_incomplete'
     const updated=await stripe(`subscriptions/${encodeURIComponent(sub.id)}`,'POST',params)
     if(updated.pending_update) return json({message:'O pagamento da diferença não foi aprovado. Atualize seu cartão em “Gerenciar cobrança” na aba Assinatura e tente de novo.'},402)
     // O webhook (customer.subscription.updated) grava o novo plano no banco.

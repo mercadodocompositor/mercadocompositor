@@ -16,6 +16,25 @@ export const notFoundAsNull=(error:Error)=>{if(error.message.startsWith('Stripe 
 // Assinaturas que cobram ou ainda podem cobrar.
 export const LIVE_STATUSES=['active','trialing','past_due','unpaid']
 
+// Boleto recorrente: a assinatura usa fatura enviada por e-mail (send_invoice),
+// e todo mês o Stripe gera um boleto novo com este prazo de vencimento.
+export const BOLETO_DAYS_UNTIL_DUE=3
+export const BOLETO_LABEL='Boleto bancário'
+export const CARD_LABEL='Cartão de Crédito'
+
+export const isBoletoSubscription=(sub:any)=>sub?.collection_method==='send_invoice'
+
+/**
+ * Assinatura por boleto cujo primeiro boleto ainda não foi pago. No Stripe ela
+ * já está `active` (send_invoice não espera o pagamento), mas o perfil só é
+ * publicado depois da compensação. Exige `latest_invoice` expandido.
+ */
+export const isAwaitingFirstBoleto=(sub:any)=>{
+  const invoice=sub?.latest_invoice
+  return isBoletoSubscription(sub)&&sub.status==='active'&&typeof invoice==='object'&&invoice!==null
+    &&invoice.billing_reason==='subscription_create'&&invoice.status==='open'&&Number(invoice.amount_due||0)>0
+}
+
 export interface PlanRow { name:string; monthly_price:number|string; max_songs:number|null; stripe_product_id:string|null; stripe_price_id:string|null }
 export const PLAN_COLUMNS='name,monthly_price,max_songs,is_active,stripe_product_id,stripe_price_id'
 

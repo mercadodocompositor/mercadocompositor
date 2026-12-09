@@ -137,7 +137,7 @@ export interface Subscription {
   planName: string;
   monthlyPrice: string;
   nextBillingDate: string;
-  paymentMethod: 'Cartão de Crédito' | 'Pix';
+  paymentMethod: 'Cartão de Crédito' | 'Boleto bancário' | 'Pix';
   cardLast4?: string;
   cardBrand?: string;
   invoices: Invoice[];
