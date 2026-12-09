@@ -32,7 +32,8 @@ export const isBoletoSubscription=(sub:any)=>sub?.collection_method==='send_invo
 export const isAwaitingFirstBoleto=(sub:any)=>{
   const invoice=sub?.latest_invoice
   return isBoletoSubscription(sub)&&sub.status==='active'&&typeof invoice==='object'&&invoice!==null
-    &&invoice.billing_reason==='subscription_create'&&invoice.status==='open'&&Number(invoice.amount_due||0)>0
+    // draft: o webhook pode ler a assinatura antes de a primeira fatura ser finalizada.
+    &&invoice.billing_reason==='subscription_create'&&['draft','open'].includes(invoice.status)&&Number(invoice.amount_due||0)>0
 }
 
 export interface PlanRow { name:string; monthly_price:number|string; max_songs:number|null; stripe_product_id:string|null; stripe_price_id:string|null }

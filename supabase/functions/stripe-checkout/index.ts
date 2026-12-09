@@ -93,7 +93,9 @@ Deno.serve(async req=>{
       // Boleto recorrente: assinatura com fatura enviada por e-mail. Todo mês o
       // Stripe gera a fatura e o cliente paga o boleto na página da fatura,
       // onde informa CPF/CNPJ. A chave de idempotência evita duas assinaturas
-      // num clique duplo; a contagem muda depois de uma substituição.
+      // num clique duplo; a contagem muda depois de uma substituição e o
+      // minuto impede que um erro guardado pelo Stripe (ex.: boleto ainda não
+      // ativado no painel) se repita por 24 h em novas tentativas.
       const params:Record<string,string>={
         customer:customerId!,'items[0][price]':priceId,'items[0][quantity]':'1',
         collection_method:'send_invoice',days_until_due:String(BOLETO_DAYS_UNTIL_DUE),
@@ -102,7 +104,7 @@ Deno.serve(async req=>{
         'expand[0]':'latest_invoice',
       }
       if(trialEligible) params.trial_period_days=String(TRIAL_DAYS)
-      const created=await stripe('subscriptions','POST',params,`boleto-subscription:${user.id}:${priceId}:${subscriptions.length}`)
+      const created=await stripe('subscriptions','POST',params,`boleto-subscription:${user.id}:${priceId}:${subscriptions.length}:${Math.floor(Date.now()/60000)}`)
       // No teste grátis não há boleto agora: o primeiro chega por e-mail no fim do teste.
       if(created.status==='trialing') return json({url:`${appUrl}/dashboard/assinatura?stripe=success`})
       let invoice=created.latest_invoice
